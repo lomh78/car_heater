@@ -136,7 +136,8 @@ class CarHeaterCoordinator(DataUpdateCoordinator[HeaterData]):
         self.manual_active = False
         self.manual_date: str | None = None
         self._workday_dates: set[date] = set()
-        self._calendar_cache_date: date | None = None
+        self._calendar_last_attempt: datetime | None = None
+        self._calendar_dirty = True
         self.start_now_active = False
         self.start_now_started: str | None = None
         self.start_now_stop: str | None = None
@@ -368,14 +369,25 @@ class CarHeaterCoordinator(DataUpdateCoordinator[HeaterData]):
         await self._async_save()
         await self.async_request_refresh()
 
+    def invalidate_workday_calendar(self) -> None:
+        """Request a fresh calendar read on the next coordinator refresh."""
+        self._calendar_dirty = True
+
     async def _async_refresh_workdays(self, now: datetime) -> None:
-        """Cache upcoming all-day workday calendar events once per day."""
+        """Refresh upcoming workdays on changes or every five minutes."""
         calendar = self.config.get(CONF_WORKDAY_CALENDAR)
         if not calendar:
             self._workday_dates.clear()
             return
-        if self._calendar_cache_date == now.date():
+        if (
+            not self._calendar_dirty
+            and self._calendar_last_attempt is not None
+            and self._calendar_last_attempt.date() == now.date()
+            and timedelta(0) <= now - self._calendar_last_attempt < timedelta(minutes=5)
+        ):
             return
+        self._calendar_dirty = False
+        self._calendar_last_attempt = now
         try:
             response = await self.hass.services.async_call(
                 "calendar", "get_events",
@@ -383,7 +395,11 @@ class CarHeaterCoordinator(DataUpdateCoordinator[HeaterData]):
                  "end_date_time": (now.date() + timedelta(days=60)).isoformat()},
                 target={"entity_id": calendar}, blocking=True, return_response=True,
             )
-            events = (response or {}).get(calendar, {}).get("events", [])
+            if not isinstance(response, dict) or calendar not in response:
+                raise ValueError("Missing Workday calendar response")
+            events = response[calendar]["events"]
+            if not isinstance(events, list):
+                raise ValueError("Invalid Workday calendar events")
             days: set[date] = set()
             for event in events:
                 start = date.fromisoformat(str(event["start"])[:10])
@@ -394,7 +410,6 @@ class CarHeaterCoordinator(DataUpdateCoordinator[HeaterData]):
                     days.add(day)
                     day += timedelta(days=1)
             self._workday_dates = days
-            self._calendar_cache_date = now.date()
         except Exception:
             _LOGGER.exception("Could not retrieve Workday calendar events")
             # Retain previous results if the calendar temporarily fails.

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 
-from .const import DOMAIN, PLATFORMS
+from .const import CONF_WORKDAY_CALENDAR, DOMAIN, PLATFORMS
 from .coordinator import CarHeaterCoordinator
 
 
@@ -24,6 +24,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Run on second 0 each minute, instead of one minute after Home Assistant happened to set up the entry.
     entry.async_on_unload(async_track_time_change(hass, _minute_tick, second=0))
+    calendar = coordinator.config.get(CONF_WORKDAY_CALENDAR)
+    if calendar:
+        @callback
+        def _calendar_changed(event):
+            coordinator.invalidate_workday_calendar()
+            hass.async_create_task(coordinator.async_request_refresh())
+
+        entry.async_on_unload(
+            async_track_state_change_event(hass, [calendar], _calendar_changed)
+        )
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
